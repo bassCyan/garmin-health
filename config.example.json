@@ -1,0 +1,21 @@
+{
+  "habits": ["咖啡", "打游戏"],
+  "garmin": {
+    "email": "your_garmin_email@example.com",
+    "password": "your_garmin_password",
+    "is_cn": true,
+    "auth_domain": "garmin.cn"
+  },
+  "deepseek": {
+    "api_key": "sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "base_url": "https://api.deepseek.com",
+    "model": "deepseek-chat"
+  },
+  "email": {
+    "smtp_host": "smtp.qq.com",
+    "smtp_port": 465,
+    "sender": "your_qq@qq.com",
+    "auth_code": "your_qq_smtp_auth_code",
+    "recipient": "your_qq@qq.com"
+  }
+}
