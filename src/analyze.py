@@ -13,6 +13,7 @@ from . import db
 METRICS = [
     ("resting_hr", "静息心率"),
     ("hrv_avg", "HRV(心率变异性)"),
+    ("sleep_score", "睡眠评分"),
     ("sleep_hours", "睡眠时长"),
     ("deep_sleep_hours", "深睡时长"),
     ("stress_avg", "平均压力"),
@@ -32,9 +33,9 @@ BETTER_LOWER = {"resting_hr", "stress_avg"}
 
 UNIT = {
     "resting_hr": "bpm", "hrv_avg": "ms", "sleep_hours": "h",
-    "deep_sleep_hours": "h", "stress_avg": "", "body_battery_high": "",
-    "body_battery_low": "", "spo2_avg": "%", "steps": "步",
-    "training_readiness": "",
+    "sleep_score": "", "deep_sleep_hours": "h", "stress_avg": "",
+    "body_battery_high": "", "body_battery_low": "", "spo2_avg": "%",
+    "steps": "步", "training_readiness": "",
 }
 
 
@@ -55,28 +56,85 @@ def compute_baseline(rows: list[dict]) -> dict:
     return base
 
 
-def detect_anomalies(week_rows: list[dict], baseline: dict, z_threshold: float = 2.0) -> list[dict]:
-    """偏离基线 > 2σ 的日期-指标组合。"""
-    out = []
+def _two_sided_p(z: float) -> float:
+    """双侧 p 值：p = 1 - erf(|z| / √2)。z=2 时约 0.0455。"""
+    return 1.0 - math.erf(abs(z) / math.sqrt(2.0))
+
+
+def _bh_select(pvals: list[float], m_total: int, q: float = 0.05) -> set[int]:
+    """Benjamini-Hochberg FDR 控制，返回通过校正的下标集合。
+
+    每周要对「指标数 × 天数」做几十次 z 检验，单次 2σ 的误报率约 4.5%，
+    不校正的话期望每周凭空冒出 3 个"偏离"。
+
+    注意 m 必须是**总检验次数**，不是候选个数——只拿 PASS 阈值的那几个当分母，
+    等于把被筛掉的检验从错误率里除名，阈值会松到形同没做校正。
+    """
+    if not pvals or m_total <= 0:
+        return set()
+    order = sorted(range(len(pvals)), key=lambda i: pvals[i])
+    k_max = 0
+    for rank, i in enumerate(order, 1):  # 候选本身就是 p 最小的若干个，rank 直接可用
+        if pvals[i] <= rank / m_total * q:
+            k_max = rank
+    return set(order[:k_max])
+
+
+def _z_candidates(week_rows: list[dict], baseline: dict,
+                  z_threshold: float) -> tuple[list[dict], int]:
+    """收集 |z| > threshold 的日期-指标组合，同时返回实际做过的检验总数。"""
+    cands = []
+    n_tests = 0
     for r in week_rows:
         d = r["date"]
         for key, cn in METRICS:
             b = baseline.get(key)
             if not b or b.get("n", 0) < 7:
-                continue  # 基线样本太少不算异常
+                continue  # 基线样本太少不判定
             v = _num(r.get(key))
             if v is None or b["std"] == 0:
                 continue
+            n_tests += 1  # 这是一次真实的检验，不管结果显不显著
             z = (v - b["mean"]) / b["std"]
             if abs(z) > z_threshold:
-                direction = "高" if z > 0 else "低"
-                out.append({
+                cands.append({
                     "date": d, "metric": key, "metric_cn": cn,
                     "value": round(v, 1), "baseline": b["mean"],
-                    "z": round(z, 2), "direction": direction,
-                    "note": f"{cn} {direction}（{round(v,1)} vs 基线 {b['mean']}，偏离 {round(abs(z),1)}σ）",
+                    "z": round(z, 2), "p": _two_sided_p(z),
                 })
+    return cands, n_tests
+
+
+def detect_anomalies(week_rows: list[dict], baseline: dict,
+                     z_threshold: float = 2.0, q: float = 0.05) -> list[dict]:
+    """偏离基线的日期-指标组合，已做 FDR 校正。
+
+    注意：这里的"偏离"是统计意义上的，不是健康意义上的。
+    指标多、天数多时偶然偏离本来就该出现，所以门槛必须随检验次数一起收紧。
+    """
+    cands, n_tests = _z_candidates(week_rows, baseline, z_threshold)
+    keep = _bh_select([c["p"] for c in cands], n_tests, q)
+
+    out = []
+    for i, c in enumerate(cands):
+        if i not in keep:
+            continue
+        direction = "高" if c["z"] > 0 else "低"
+        out.append({
+            "date": c["date"], "metric": c["metric"], "metric_cn": c["metric_cn"],
+            "value": c["value"], "baseline": c["baseline"],
+            "z": c["z"], "direction": direction,
+            "note": f"{c['metric_cn']} {direction}"
+                    f"（{c['value']} vs 基线 {c['baseline']}，偏离 {abs(c['z'])}σ）",
+        })
     return out
+
+
+def count_deviations(week_rows: list[dict], baseline: dict,
+                     z_threshold: float = 2.0) -> tuple[int, int]:
+    """校正前的候选数量与实际检验次数，用于说明「共 N 个偏离、做了 M 次检验」。"""
+    cands, n_tests = _z_candidates(week_rows, baseline, z_threshold)
+    return len(cands), n_tests
 
 
 def compute_trends(week_rows: list[dict], baseline: dict) -> list[dict]:
@@ -206,6 +264,7 @@ def build_analysis(week_start: date, week_end: date, baseline_days: int = 28) ->
 
     baseline = compute_baseline(base_rows)
     anomalies = detect_anomalies(week_rows, baseline)
+    dev_total, test_total = count_deviations(week_rows, baseline)
     trends = compute_trends(week_rows, baseline)
     rhythm = weekday_vs_weekend(rhythm_rows)
     worst = worst_recovery_day(week_rows, baseline)
@@ -216,6 +275,8 @@ def build_analysis(week_start: date, week_end: date, baseline_days: int = 28) ->
         "week_rows": week_rows,
         "baseline": baseline,
         "anomalies": anomalies,
+        "deviation_total": dev_total,
+        "test_total": test_total,
         "trends": trends,
         "weekday_weekend": rhythm,
         "worst_day": worst,

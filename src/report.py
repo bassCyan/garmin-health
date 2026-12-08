@@ -48,8 +48,21 @@ def build_prompt(analysis: dict) -> str:
     else:
         section.append("- 基线样本不足")
 
-    section.append("\n【异常】偏离基线>2σ：")
-    section.append("\n".join(f"- {a['note']}" for a in w["anomalies"]) if w["anomalies"] else "- 无")
+    section.append("\n【统计偏离】（已做 Benjamini-Hochberg 多重比较校正）")
+    n_dev, n_tests = w.get("deviation_total", 0), w.get("test_total", 0)
+    if w["anomalies"]:
+        section.append(
+            f"本周做了 {n_tests} 次检验，其中 {n_dev} 项偏离基线 >2σ，"
+            f"校正后保留 {len(w['anomalies'])} 项："
+        )
+        section.append("\n".join(f"- {a['note']}" for a in w["anomalies"]))
+    elif n_dev:
+        section.append(
+            f"本周做了 {n_tests} 次检验，有 {n_dev} 项偏离基线 >2σ，"
+            f"但均未通过校正，视为偶然波动，不值得关注。"
+        )
+    else:
+        section.append(f"本周做了 {n_tests} 次检验，无偏离。")
 
     section.append("\n【趋势】本周均值 vs 基线：")
     section.append("\n".join(f"- {t['metric_cn']} {t['direction']} {abs(t['pct'])}%（{t['week_avg']} vs 基线 {t['baseline']}）" for t in w["trends"]) if w["trends"] else "- 无明显变化")
@@ -71,10 +84,11 @@ def build_prompt(analysis: dict) -> str:
         "2. 关键趋势（较基线变化最明显的指标）\n"
         "3. 本周最需要恢复的一天（若有，说明当天哪几项指标同时走弱）\n"
         "4. 作息节律（工作日与周末的差异说明了什么，例如是否存在'周末补觉'）\n"
-        "5. 异常提醒（如有）\n"
+        "5. 统计偏离（如有，说明这是统计意义上的偏离，不是健康诊断）\n"
         "6. 2-3条可执行的建议\n"
         "语气：客观、温和、不说教。开头标注：'本报告为数据统计观察，非医疗建议。'\n"
         "严格只使用上面给出的数字，不要自行推算或编造数据中没有的结论。\n"
+        "不要用'超标''异常''警告'这类医疗口吻，用'偏离''高于/低于你的平时水平'。\n"
         "数据如下：\n" + "\n".join(section)
     )
     return prompt
