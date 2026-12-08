@@ -1,5 +1,4 @@
 {
-  "habits": ["咖啡", "打游戏"],
   "garmin": {
     "email": "your_garmin_email@example.com",
     "password": "your_garmin_password",

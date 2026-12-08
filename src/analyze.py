@@ -1,6 +1,7 @@
-"""分析层：基线、异常检测、趋势、生活事件关联。
+"""分析层：基线、异常检测、趋势、作息节律。
 
-统计全部在 Python 里算，DeepSeek 只负责叙事。相关≠因果，输出会注明。
+全部输入都来自 Garmin 自己的数据——不需要用户记录任何东西。
+统计全部在 Python 里算，LLM 只负责叙事。相关≠因果，输出会注明。
 """
 import math
 from datetime import date, timedelta
@@ -28,6 +29,13 @@ BETTER_HIGHER = {
     "spo2_avg", "steps", "training_readiness", "sleep_score",
 }
 BETTER_LOWER = {"resting_hr", "stress_avg"}
+
+UNIT = {
+    "resting_hr": "bpm", "hrv_avg": "ms", "sleep_hours": "h",
+    "deep_sleep_hours": "h", "stress_avg": "", "body_battery_high": "",
+    "body_battery_low": "", "spo2_avg": "%", "steps": "步",
+    "training_readiness": "",
+}
 
 
 def _num(x):
@@ -105,76 +113,102 @@ def _cohen_d(g1: list, g2: list) -> float:
     return (mean(g1) - mean(g2)) / sp
 
 
-# 用户常态行为：几乎每天都有，不算"事件"，关联分析忽略（从 config 读取）
-DEFAULT_HABITS = ["咖啡", "打游戏"]
+def weekday_vs_weekend(rows: list[dict], min_n: int = 3) -> list[dict]:
+    """工作日 vs 周末对比。
 
-
-def correlate_life_events(metrics: list[dict], events: list[dict], min_n: int = 4) -> list[dict]:
-    """生活事件关联：有某类事件的日子 vs 没有，对比 HRV/睡眠/静息心率。
-
-    仅当有事件的日子数 >= min_n 才输出结论。n 太小只提示需积累。
-    常态事件（每天都有，如咖啡/打游戏）不参与对比。
+    零输入：只用日期里的星期。作息在周末和工作日往往是两套系统，
+    这个对比能直接指出"你周末其实在补觉"或"周末反而更累"。
     """
-    # 有事件的日子（去重，可能一天多条）
-    event_days = {}
-    for e in events:
-        event_days.setdefault(e["date"], []).append(e["event_type"])
-    has_event = {d: sorted(set(types)) for d, types in event_days.items()}
-    no_event_days = [r["date"] for r in metrics if r["date"] not in has_event]
+    wd, we = [], []
+    for r in rows:
+        try:
+            dow = date.fromisoformat(r["date"]).weekday()
+        except (ValueError, TypeError):
+            continue
+        (we if dow >= 5 else wd).append(r)
 
-    # 常态事件（几乎每天都有）不参与对比，避免无意义的"天天打游戏 vs 不打"
-    from .garmin_fetch import load_config
-    try:
-        habits = load_config().get("habits", []) or DEFAULT_HABITS
-    except Exception:
-        habits = DEFAULT_HABITS
+    if len(wd) < min_n or len(we) < min_n:
+        return []
 
     out = []
-    for etype in sorted({t for types in has_event.values() for t in types}):
-        if etype in habits:
+    for key, cn in METRICS:
+        g1 = [_num(r.get(key)) for r in wd]
+        g2 = [_num(r.get(key)) for r in we]
+        g1 = [v for v in g1 if v is not None]
+        g2 = [v for v in g2 if v is not None]
+        if len(g1) < min_n or len(g2) < min_n:
             continue
-        event_rows = [r for r in metrics if etype in has_event.get(r["date"], [])]
-        if len(event_rows) < min_n:
-            out.append({
-                "event_type": etype, "n": len(event_rows),
-                "insufficient": True,
-                "note": f"「{etype}」样本仅 {len(event_rows)} 天，需再积累（≥{min_n} 天才对比）。",
-            })
-            continue
-        for key in ["hrv_avg", "sleep_hours", "deep_sleep_hours", "resting_hr", "stress_avg"]:
-            cn = dict(METRICS).get(key, key)
-            g1 = [_num(r.get(key)) for r in event_rows if _num(r.get(key)) is not None]
-            g2 = [_num(r.get(key)) for r in metrics if r["date"] in no_event_days and _num(r.get(key)) is not None]
-            if not g1 or not g2:
-                continue
-            d_cohen = _cohen_d(g1, g2)
-            if abs(d_cohen) < 0.3:
-                continue  # 差异太小不写
-            diff = mean(g1) - mean(g2)
-            out.append({
-                "event_type": etype, "n": len(event_rows), "metric": key, "metric_cn": cn,
-                "with_avg": round(mean(g1), 2), "without_avg": round(mean(g2), 2),
-                "diff": round(diff, 2), "cohen_d": round(d_cohen, 2),
-                "note": f"有「{etype}」的日子 {cn} 平均 {round(mean(g1),1)} vs 无事件日 {round(mean(g2),1)}，"
-                        f"差异 {round(diff,1)}（效应量 {round(d_cohen,2)}）。注：相关≠因果。",
-            })
+        d = _cohen_d(g2, g1)  # 正数 = 周末更高
+        if abs(d) < 0.5:
+            continue  # 差异不够大，不写进报告
+        unit = UNIT.get(key, "")
+        out.append({
+            "metric": key, "metric_cn": cn,
+            "weekday_avg": round(mean(g1), 2), "weekend_avg": round(mean(g2), 2),
+            "diff": round(mean(g2) - mean(g1), 2), "cohen_d": round(d, 2),
+            "note": f"{cn}：工作日平均 {round(mean(g1),1)}{unit}，"
+                    f"周末 {round(mean(g2),1)}{unit}，"
+                    f"周末{'更高' if d > 0 else '更低'} {round(abs(mean(g2)-mean(g1)),1)}{unit}"
+                    f"（效应量 {round(abs(d),2)}）",
+        })
+    out.sort(key=lambda x: -abs(x["cohen_d"]))
     return out
 
 
+def worst_recovery_day(week_rows: list[dict], baseline: dict) -> dict | None:
+    """本周状态最差的一天：把各指标偏离基线的不良程度累加。
+
+    零输入：不需要用户标记"今天累不累"，用数据自己判断。
+    """
+    best = None
+    for r in week_rows:
+        score, hits = 0.0, []
+        for key, cn in METRICS:
+            b = baseline.get(key)
+            if not b or b.get("n", 0) < 7 or b["std"] == 0:
+                continue
+            v = _num(r.get(key))
+            if v is None:
+                continue
+            z = (v - b["mean"]) / b["std"]
+            # 统一成"越大越糟"
+            if key in BETTER_HIGHER:
+                bad = -z
+            elif key in BETTER_LOWER:
+                bad = z
+            else:
+                continue
+            if bad > 0.5:
+                score += bad
+                hits.append(f"{cn} {round(v,1)}{UNIT.get(key,'')}（偏差 {round(bad,1)}σ）")
+        if hits and (best is None or score > best["score"]):
+            best = {
+                "date": r["date"],
+                "score": round(score, 2),
+                "hits": hits,
+                "note": f"{r['date']} 是本周状态最差的一天：" + "；".join(hits),
+            }
+    return best
+
+
 def build_analysis(week_start: date, week_end: date, baseline_days: int = 28) -> dict:
-    """汇总一周分析：基线(前 baseline_days 天)、本周、异常、趋势、关联。"""
+    """汇总一周分析：基线(前 baseline_days 天)、本周、异常、趋势、作息节律。"""
     week_start_s = week_start.isoformat()
     week_end_s = week_end.isoformat()
     base_start_s = (week_start - timedelta(days=baseline_days)).isoformat()
 
     week_rows = db.get_daily_metrics(week_start_s, week_end_s)
     base_rows = db.get_daily_metrics(base_start_s, (week_start - timedelta(days=1)).isoformat())
-    events = db.get_life_events(week_start_s, week_end_s)
+
+    # 作息节律看的是滚动 28 天，单周周末只有 2 天，样本不够
+    rhythm_start_s = (week_end - timedelta(days=baseline_days - 1)).isoformat()
+    rhythm_rows = db.get_daily_metrics(rhythm_start_s, week_end_s)
 
     baseline = compute_baseline(base_rows)
     anomalies = detect_anomalies(week_rows, baseline)
     trends = compute_trends(week_rows, baseline)
-    corr = correlate_life_events(week_rows, events)
+    rhythm = weekday_vs_weekend(rhythm_rows)
+    worst = worst_recovery_day(week_rows, baseline)
 
     return {
         "week_start": week_start_s,
@@ -183,6 +217,6 @@ def build_analysis(week_start: date, week_end: date, baseline_days: int = 28) ->
         "baseline": baseline,
         "anomalies": anomalies,
         "trends": trends,
-        "correlations": corr,
-        "events": events,
+        "weekday_weekend": rhythm,
+        "worst_day": worst,
     }

@@ -31,7 +31,10 @@ def _fmt_day(rows: list[dict]) -> str:
 
 
 def build_prompt(analysis: dict) -> str:
-    """组装给 DeepSeek 的结构化 prompt。"""
+    """组装给 DeepSeek 的结构化 prompt。
+
+    只喂已经算好的结论，不喂原始数据——LLM 没有算错的机会。
+    """
     w = analysis
     section = []
 
@@ -49,35 +52,30 @@ def build_prompt(analysis: dict) -> str:
     section.append("\n".join(f"- {a['note']}" for a in w["anomalies"]) if w["anomalies"] else "- 无")
 
     section.append("\n【趋势】本周均值 vs 基线：")
-    section.append("\n".join(f"- {t['metric_cn']} {t['direction']} {t['pct']}%（{t['week_avg']} vs 基线 {t['baseline']}）" for t in w["trends"]) if w["trends"] else "- 无明显变化")
+    section.append("\n".join(f"- {t['metric_cn']} {t['direction']} {abs(t['pct'])}%（{t['week_avg']} vs 基线 {t['baseline']}）" for t in w["trends"]) if w["trends"] else "- 无明显变化")
 
-    section.append("\n【生活记录】")
-    if w["events"]:
-        section.append("\n".join(f"- {e['date']} {e['event_type']} {e.get('start_time') or ''}-{e.get('end_time') or ''} {e.get('note') or ''}" for e in w["events"]))
-    else:
-        section.append("- 本周未记录")
+    section.append("\n【状态最差的一天】")
+    wd = w.get("worst_day")
+    section.append(f"- {wd['note']}" if wd else "- 本周无明显低谷")
 
-    section.append("\n【生活事件关联分析】")
-    if w["correlations"]:
-        section.append("\n".join(f"- {c['note']}" for c in w["correlations"]))
-    else:
-        section.append("- 样本不足或无显著关联")
-
-    habits = load_config().get("habits", [])
-    habit_note = f"\n用户常态习惯（每天都做，不作为异常关注）：{ '、'.join(habits) if habits else '无' }。\n"
+    section.append("\n【工作日 vs 周末】近28天对比（效应量≥0.5才列出）：")
+    section.append(
+        "\n".join(f"- {c['note']}" for c in w["weekday_weekend"])
+        if w.get("weekday_weekend") else "- 差异不显著或样本不足"
+    )
 
     prompt = (
-        "你是一位运动健康数据分析师。请根据以下数据写一份**中文周报**，用 Markdown 格式。\n"
+        "你是一位运动健康数据分析师。请根据以下**已经计算好**的统计结果写一份中文周报，用 Markdown 格式。\n"
         "周报需包含：\n"
         "1. 本周身体状态摘要（2-3句）\n"
-        "2. 关键趋势（较基线上升/下降最明显的指标）\n"
-        "3. 异常提醒（如有）\n"
-        "4. 生活事件关联（如果有，指出哪些日常行为与HRV/睡眠/压力相关，并注明'相关不等于因果'）\n"
-        "5. 2-3条可执行的建议\n"
+        "2. 关键趋势（较基线变化最明显的指标）\n"
+        "3. 本周最需要恢复的一天（若有，说明当天哪几项指标同时走弱）\n"
+        "4. 作息节律（工作日与周末的差异说明了什么，例如是否存在'周末补觉'）\n"
+        "5. 异常提醒（如有）\n"
+        "6. 2-3条可执行的建议\n"
         "语气：客观、温和、不说教。开头标注：'本报告为数据统计观察，非医疗建议。'\n"
-        "不要编造数据中没有的结论。\n"
-        + habit_note
-        + "数据如下：\n" + "\n".join(section)
+        "严格只使用上面给出的数字，不要自行推算或编造数据中没有的结论。\n"
+        "数据如下：\n" + "\n".join(section)
     )
     return prompt
 

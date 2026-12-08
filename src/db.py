@@ -1,4 +1,4 @@
-"""SQLite 数据库层：建表、读写 daily_metrics / life_events / reports。"""
+"""SQLite 数据库层：建表、读写 daily_metrics / reports。"""
 import sqlite3
 from datetime import date, timedelta
 from pathlib import Path
@@ -33,15 +33,6 @@ def init_db():
                 training_readiness REAL
             );
 
-            CREATE TABLE IF NOT EXISTS life_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                date TEXT,
-                event_type TEXT,
-                start_time TEXT,
-                end_time TEXT,
-                note TEXT
-            );
-
             CREATE TABLE IF NOT EXISTS reports (
                 week_start TEXT PRIMARY KEY,
                 content_md TEXT,
@@ -72,23 +63,6 @@ def get_daily_metrics(start_date: str, end_date: str) -> list[dict]:
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM daily_metrics WHERE date BETWEEN ? AND ? ORDER BY date",
-            (start_date, end_date),
-        ).fetchall()
-    return [dict(r) for r in rows]
-
-
-def add_life_event(date_str: str, event_type: str, start_time="", end_time="", note=""):
-    with get_conn() as conn:
-        conn.execute(
-            "INSERT INTO life_events (date, event_type, start_time, end_time, note) VALUES (?,?,?,?,?)",
-            (date_str, event_type, start_time, end_time, note),
-        )
-
-
-def get_life_events(start_date: str, end_date: str) -> list[dict]:
-    with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT * FROM life_events WHERE date BETWEEN ? AND ? ORDER BY date, id",
             (start_date, end_date),
         ).fetchall()
     return [dict(r) for r in rows]
